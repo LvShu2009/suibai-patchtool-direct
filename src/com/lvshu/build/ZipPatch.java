@@ -249,6 +249,38 @@ public final class ZipPatch {
         return false;
     }
 
+    /**
+     * 轻量预检：只列 zip 内的文件名（不含目录），用于批量安装前的重复替换提示。
+     * 不解压、不做定位；UTF-8 / GBK 自适应。返回去扩展名前的原始文件名集合。
+     */
+    public static Set<String> previewNames(File zip) {
+        Set<String> out = new HashSet<String>();
+        ZipFile zf = null;
+        try {
+            try {
+                zf = new ZipFile(zip, Charset.forName("UTF-8"));
+            } catch (Exception e) {
+                zf = new ZipFile(zip);
+            }
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String name = e.getName().replace('\\', '/');
+                int slash = name.lastIndexOf('/');
+                if (slash >= 0) name = name.substring(slash + 1);
+                if (name.length() == 0 || name.equals(".plist")) continue;
+                out.add(name.toLowerCase(Locale.ROOT));
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (zf != null) {
+                try { zf.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
     private static File findDir(File root, String name, int depth) {
         if (depth < 0) {
             return null;

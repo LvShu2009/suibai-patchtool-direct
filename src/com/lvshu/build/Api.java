@@ -107,11 +107,6 @@ public final class Api {
     }
 
     public static synchronized void startBuild(final Context ctx, final String pkg, final String outDir) {
-        startBuild(ctx, pkg, outDir, false);
-    }
-
-    public static synchronized void startBuild(final Context ctx, final String pkg, final String outDir,
-                                               final boolean injectBridge) {
         if (sRunning) {
             return;
         }
@@ -124,7 +119,7 @@ public final class Api {
             @Override
             public void run() {
                 try {
-                    String path = build(ctx, pkg, outDir, injectBridge);
+                    String path = build(ctx, pkg, outDir);
                     sResult = path;
                     sStatus = "完成";
                     sProgress = 100;
@@ -153,23 +148,15 @@ public final class Api {
 
     /** 同步构建，返回输出路径。 */
     public static String build(Context ctx, String pkg, String outDir) throws Exception {
-        return build(ctx, pkg, outDir, false);
-    }
-
-    public static String build(Context ctx, String pkg, String outDir, boolean injectBridge) throws Exception {
         PackageManager pm = ctx.getPackageManager();
         PackageInfo pi = pm.getPackageInfo(pkg, 0);
         String label = String.valueOf(pm.getApplicationLabel(pi.applicationInfo));
         String ver = pi.versionName == null ? String.valueOf(pi.versionCode) : pi.versionName;
-        return buildApk(ctx, new File(pi.applicationInfo.sourceDir), label, ver, outDir, injectBridge);
+        return buildApk(ctx, new File(pi.applicationInfo.sourceDir), label, ver, outDir);
     }
 
     /** 从指定 APK 文件构建（官服原包 / 别人发来的包都行）。 */
     public static String buildFromFile(Context ctx, File apk, String outDir) throws Exception {
-        return buildFromFile(ctx, apk, outDir, false);
-    }
-
-    public static String buildFromFile(Context ctx, File apk, String outDir, boolean injectBridge) throws Exception {
         if (apk == null || !apk.isFile()) {
             throw new IOException("找不到这个 APK 文件");
         }
@@ -184,21 +171,16 @@ public final class Api {
                     CharSequence l = ctx.getPackageManager().getApplicationLabel(pi.applicationInfo);
                     if (l != null && l.length() > 0) {
                         String v2 = pi.versionName == null ? String.valueOf(pi.versionCode) : pi.versionName;
-                        return buildApk(ctx, apk, String.valueOf(l), v2, outDir, injectBridge);
+                        return buildApk(ctx, apk, String.valueOf(l), v2, outDir);
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        return buildApk(ctx, apk, label, ver, outDir, injectBridge);
+        return buildApk(ctx, apk, label, ver, outDir);
     }
 
     public static synchronized void startBuildFromFile(final Context ctx, final File apk, final String outDir) {
-        startBuildFromFile(ctx, apk, outDir, false);
-    }
-
-    public static synchronized void startBuildFromFile(final Context ctx, final File apk, final String outDir,
-                                                       final boolean injectBridge) {
         if (sRunning) {
             return;
         }
@@ -211,7 +193,7 @@ public final class Api {
             @Override
             public void run() {
                 try {
-                    String path = buildFromFile(ctx, apk, outDir, injectBridge);
+                    String path = buildFromFile(ctx, apk, outDir);
                     sResult = path;
                     sStatus = "完成";
                     sProgress = 100;
@@ -228,8 +210,7 @@ public final class Api {
         t.start();
     }
 
-    private static String buildApk(Context ctx, File source, String label, String ver, String outDir,
-                                   boolean injectBridge) throws Exception {
+    private static String buildApk(Context ctx, File source, String label, String ver, String outDir) throws Exception {
         PackageManager pm = ctx.getPackageManager();
         if (!source.isFile()) {
             throw new IOException("读不到安装包：" + source);
@@ -265,10 +246,6 @@ public final class Api {
         patched = Axml.neutralizeUidBlockers(patched);
         report(5, "已中和 sandbox/maxSdk 等阻断共享UID的属性");
 
-        // 数据通道注入已移除：它会破坏游戏 manifest 导致直装包闪退。
-        // 目录读写统一走工具的 root 后端（RootFileSystem）。
-        Map<String, byte[]> extra = new LinkedHashMap<String, byte[]>();
-
         File dir = new File(outDir);
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException("无法创建输出目录：" + dir);
@@ -285,7 +262,7 @@ public final class Api {
             unsigned.delete();
         }
 
-        Map<String, byte[]> replace = new LinkedHashMap<String, byte[]>(extra);
+        Map<String, byte[]> replace = new LinkedHashMap<String, byte[]>();
         replace.put("AndroidManifest.xml", patched);
         ApkRepack.repack(source, unsigned, replace, new ApkRepack.Progress() {
             @Override

@@ -15,10 +15,23 @@ public final class Busy {
         String run(Engine.Progress cb) throws Exception;
     }
 
+    public interface Done {
+        void onDone(boolean ok);
+    }
+
     private Busy() {
     }
 
+    /** 带完成回调的重载，供批量安装串行调度。 */
+    public static void run(final Host host, String title, final Task task, final Done done) {
+        runInternal(host, title, task, done);
+    }
+
     public static void run(final Host host, String title, final Task task) {
+        runInternal(host, title, task, null);
+    }
+
+    private static void runInternal(final Host host, String title, final Task task, final Done done) {
         final Context ctx = host.act();
         final LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -74,13 +87,15 @@ public final class Busy {
                             dlg.dismiss();
                         } catch (Throwable ignored) {
                         }
-                        if (result == null || result.length() == 0) {
+                        boolean ok = result == null || result.length() == 0;
+                        if (ok) {
                             host.log(title + " 完成");
                             host.toast("完成，重启游戏生效");
                         } else {
                             host.log(title + " 失败：" + result);
                             host.toast(result);
                         }
+                        if (done != null) done.onDone(ok);
                     }
                 });
             }

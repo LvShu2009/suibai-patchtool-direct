@@ -87,7 +87,7 @@ public class MainActivity extends Activity implements Host {
         askStorage();
         DiagLog.mark("askStorage 完成");
         runDiag();
-        DiagLog.mark("runDiag 已启动, onCreate 结束（纯本地离线版：无统计/无联网）");
+        DiagLog.mark("runDiag 已启动, onCreate 结束（纯本地版，无统计）");
         DiagLog.mark("诊断日志路径: " + DiagLog.crashReportPath());
     }
 

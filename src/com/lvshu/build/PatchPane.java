@@ -5,15 +5,21 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /** 补丁页：游戏信息、安装入口、补丁列表。 */
 public class PatchPane implements Pane {
@@ -53,6 +59,17 @@ public class PatchPane implements Pane {
                 ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(46));
         zipLp.topMargin = ui.dp(8);
         box.addView(zipBtn, zipLp);
+
+        android.widget.Button allBtn = ui.primary("▶ 一键安装所有补丁", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                installAll();
+            }
+        });
+        LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(46));
+        allLp.topMargin = ui.dp(8);
+        box.addView(allBtn, allLp);
 
         LinearLayout row2 = new LinearLayout(host.act());
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -188,8 +205,30 @@ public class PatchPane implements Pane {
         return wrap;
     }
 
-    /** 走统一安装入口（内部判断 zip，带进度框，含 CAB 定位）。 */
+    /** 走统一安装入口（内部判断 zip，带进度框，含 CAB 定位）。装前先做重复替换检测。 */
     private void installZip(final File zip) {
+        final Set<String> files = baseSet(ZipPatch.previewNames(zip));
+        final String conflict = conflictWithOthers(zip.getName(), files);
+        if (conflict.length() > 0) {
+            new AlertDialog.Builder(host.act())
+                    .setTitle("重复替换提醒")
+                    .setMessage("「" + zip.getName() + "」与已装的其它补丁改动了相同文件：\n"
+                            + conflict + "\n\n继续安装只会装这一个，但被重复的文件会被它覆盖。是否继续？")
+                    .setPositiveButton("仍然安装这一个", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            doInstallZip(zip);
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } else {
+            doInstallZip(zip);
+        }
+    }
+
+    /** 真正执行单个 zip 安装。 */
+    private void doInstallZip(final File zip) {
         InstallFlow.handle(host, zip, zip.getName(), zip.getName(), new InstallFlow.Done() {
             @Override
             public void onDone(boolean ok, String message) {
@@ -198,6 +237,259 @@ public class PatchPane implements Pane {
                 }
             }
         });
+    }
+
+    /** 检测 withName/files 与其它所有补丁是否共享文件名；返回给用户的提醒文本，空串表示无冲突。 */
+    private String conflictWithOthers(String withName, Set<String> files) {
+        StringBuilder sb = new StringBuilder();
+        // ① 根目录 zip
+        for (File zip : Patcher.listPatches(new File(Paths.patchDir(host.act())))) {
+            if (zip.getName().equals(withName)) {
+                continue;
+            }
+            Set<String> inter = new HashSet<String>(files);
+            inter.retainAll(baseSet(ZipPatch.previewNames(zip)));
+            if (!inter.isEmpty() && sb.length() < 800) {
+                sb.append("\n• 与「").append(zip.getName()).append("」重复 ")
+                        .append(inter.size()).append(" 个文件（").append(firstFew(inter, 4)).append("）");
+            }
+        }
+        // ② 文件夹补丁
+        for (Engine.Patch p : host.engine().listPatches()) {
+            if (p.name.equals(withName)) {
+                continue;
+            }
+            Set<String> pnames = new HashSet<String>();
+            for (String rel : p.rels) {
+                String n = rel.substring(rel.lastIndexOf('/') + 1);
+                pnames.add(n.toLowerCase(Locale.ROOT));
+            }
+            Set<String> inter = new HashSet<String>(files);
+            inter.retainAll(baseSet(pnames));
+            if (!inter.isEmpty() && sb.length() < 800) {
+                sb.append("\n• 与「").append(p.name).append("」重复 ")
+                        .append(inter.size()).append(" 个文件（").append(firstFew(inter, 4)).append("）");
+            }
+        }
+        return sb.toString();
+    }
+
+    // ---------------- 一键安装所有补丁（含重复替换提醒） ----------------
+
+    private interface InstallAction {
+        void run(Busy.Done done);
+    }
+
+    private static final class Candidate {
+        final String name;
+        final Set<String> files;   // 文件名（小写）集合，用于重复检测
+        final InstallAction action; // 安装动作（带完成回调）
+
+        Candidate(String name, Set<String> files, InstallAction action) {
+            this.name = name;
+            this.files = files;
+            this.action = action;
+        }
+    }
+
+    /** 文件名 → 去扩展名后的名字，用于跨补丁比对（不同扩展名也按同名处理）。 */
+    private static String baseName(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        return (dot > 0 ? fileName.substring(0, dot) : fileName).toLowerCase(Locale.ROOT);
+    }
+
+    private static Set<String> baseSet(Set<String> names) {
+        Set<String> out = new HashSet<String>();
+        for (String n : names) {
+            String b = baseName(n);
+            if (b.length() > 0) out.add(b);
+        }
+        return out;
+    }
+
+    /** 一键安装：先预检重复替换，让用户勾选要装的补丁，再串行安装。 */
+    private void installAll() {
+        final String patchDir = Paths.patchDir(host.act());
+        final List<Candidate> cands = new ArrayList<Candidate>();
+
+        // ① 根目录 zip
+        final List<File> zips = Patcher.listPatches(new File(patchDir));
+        for (final File zip : zips) {
+            final Set<String> names = baseSet(ZipPatch.previewNames(zip));
+            cands.add(new Candidate(zip.getName(), names, new InstallAction() {
+                @Override
+                public void run(final Busy.Done done) {
+                    InstallFlow.handle(host, zip, zip.getName(), zip.getName(), new InstallFlow.Done() {
+                        @Override
+                        public void onDone(boolean ok, String message) {
+                            done.onDone(ok);
+                        }
+                    });
+                }
+            }));
+        }
+
+        // ② 文件夹补丁
+        final List<Engine.Patch> patches = host.engine().listPatches();
+        for (final Engine.Patch p : patches) {
+            Set<String> names = new HashSet<String>();
+            for (String rel : p.rels) {
+                String n = rel.substring(rel.lastIndexOf('/') + 1);
+                names.add(n.toLowerCase(Locale.ROOT));
+            }
+            final Set<String> fset = baseSet(names);
+            cands.add(new Candidate(p.name, fset, new InstallAction() {
+                @Override
+                public void run(final Busy.Done done) {
+                    final String pkg = host.gamePkg();
+                    Busy.run(host, "安装 " + p.name, new Busy.Task() {
+                        @Override
+                        public String run(Engine.Progress cb) throws Exception {
+                            return host.engine().install(host.engine().itemsOf(p, pkg), p.folder, p.folder, cb);
+                        }
+                    }, done);
+                }
+            }));
+        }
+
+        if (cands.isEmpty()) {
+            host.toast("没有可安装的补丁");
+            return;
+        }
+
+        // 预检重复：共享文件名的补丁对
+        final Map<Integer, Set<String>> conflicts = new HashMap<Integer, Set<String>>();
+        StringBuilder conflictMsg = new StringBuilder();
+        int conflictGroups = 0;
+        for (int i = 0; i < cands.size(); i++) {
+            Set<String> shared = new HashSet<String>();
+            for (int j = i + 1; j < cands.size(); j++) {
+                Set<String> inter = new HashSet<String>(cands.get(i).files);
+                inter.retainAll(cands.get(j).files);
+                if (!inter.isEmpty()) {
+                    shared.addAll(inter);
+                    if (conflictMsg.length() < 1600) {
+                        conflictMsg.append("\n• 「").append(cands.get(i).name)
+                                .append("」与「").append(cands.get(j).name)
+                                .append("」重复 ").append(inter.size()).append(" 个文件")
+                                .append("（").append(firstFew(inter, 4)).append("）");
+                    }
+                }
+            }
+            if (!shared.isEmpty()) {
+                conflicts.put(i, shared);
+                conflictGroups++;
+            }
+        }
+
+        final String[] labels = new String[cands.size()];
+        final boolean[] checked = new boolean[cands.size()];
+        for (int i = 0; i < cands.size(); i++) {
+            labels[i] = cands.get(i).name
+                    + (conflicts.containsKey(i) ? "  ⚠重复" + conflicts.get(i).size() + "个" : "");
+            // 冲突补丁默认只勾选第一个，其余取消，避免无提示地互相覆盖
+            checked[i] = true;
+            for (int j = 0; j < i; j++) {
+                if (checked[j] && hasCommon(cands.get(j).files, cands.get(i).files)) {
+                    checked[i] = false;
+                    break;
+                }
+            }
+        }
+
+        final String message = "共 " + cands.size() + " 个补丁。"
+                + (conflictGroups > 0
+                    ? "\n\n⚠ 发现 " + conflictGroups + " 处重复替换（同一文件被多个补丁改动）："
+                      + conflictMsg.toString()
+                      + "\n\n默认每组只勾选了一个。请勾选本次要安装的补丁；被取消的不会安装。"
+                    : "\n\n没有发现重复替换，勾选要安装的补丁即可。");
+
+        // 自定义勾选视图：setMessage + setMultiChoiceItems 在当前主题下会把勾选列表挤掉，
+        // 导致看不到勾选框、点不动、冲突组两个都被装上。改用真实 CheckBox，状态直接可读。
+        final CheckBox[] boxes = new CheckBox[cands.size()];
+        ScrollView sv = new ScrollView(host.act());
+        LinearLayout wrap = new LinearLayout(host.act());
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int pad = ui.dp(16);
+        wrap.setPadding(pad, ui.dp(8), pad, ui.dp(8));
+
+        TextView tip = new TextView(host.act());
+        tip.setText(message);
+        tip.setTextSize(14f);
+        tip.setPadding(0, 0, 0, ui.dp(10));
+        wrap.addView(tip);
+
+        for (int i = 0; i < cands.size(); i++) {
+            CheckBox cb = new CheckBox(host.act());
+            cb.setText(labels[i]);
+            cb.setChecked(checked[i]);
+            boxes[i] = cb;
+            wrap.addView(cb);
+        }
+        sv.addView(wrap);
+
+        new AlertDialog.Builder(host.act())
+                .setTitle("一键安装所有补丁")
+                .setView(sv)
+                .setPositiveButton("安装勾选的", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final List<Candidate> selected = new ArrayList<Candidate>();
+                        for (int i = 0; i < cands.size(); i++) {
+                            if (boxes[i].isChecked()) selected.add(cands.get(i));
+                        }
+                        if (selected.isEmpty()) {
+                            host.toast("没有勾选任何补丁");
+                            return;
+                        }
+                        installSequentially(selected, 0);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static boolean hasCommon(Set<String> a, Set<String> b) {
+        Set<String> t = new HashSet<String>(a);
+        t.retainAll(b);
+        return !t.isEmpty();
+    }
+
+    private static String firstFew(Set<String> set, int n) {
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        for (String s : set) {
+            if (i >= n) {
+                sb.append("…");
+                break;
+            }
+            if (i > 0) sb.append(", ");
+            sb.append(s);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    /** 串行安装：一个真正装完（收到完成回调）再装下一个，全部结束刷新列表。 */
+    private void installSequentially(final List<Candidate> list, final int index) {
+        if (index >= list.size()) {
+            host.toast("已处理 " + list.size() + " 个补丁");
+            refresh();
+            return;
+        }
+        final Candidate c = list.get(index);
+        try {
+            c.action.run(new Busy.Done() {
+                @Override
+                public void onDone(boolean ok) {
+                    // 即使某个失败也继续装下一个，不中断整批
+                    installSequentially(list, index + 1);
+                }
+            });
+        } catch (Throwable e) {
+            host.log("安装「" + c.name + "」异常：" + e + "，继续下一个");
+            installSequentially(list, index + 1);
+        }
     }
 
     private static String fmtSize(long bytes) {
@@ -258,6 +550,32 @@ public class PatchPane implements Pane {
     }
 
     private void doInstall(final Engine.Patch p) {
+        Set<String> pnames = new HashSet<String>();
+        for (String rel : p.rels) {
+            String n = rel.substring(rel.lastIndexOf('/') + 1);
+            pnames.add(n.toLowerCase(Locale.ROOT));
+        }
+        final String conflict = conflictWithOthers(p.name, baseSet(pnames));
+        if (conflict.length() > 0) {
+            new AlertDialog.Builder(host.act())
+                    .setTitle("重复替换提醒")
+                    .setMessage("「" + p.name + "」与已装的其它补丁改动了相同文件：\n"
+                            + conflict + "\n\n继续安装只会装这一个，但被重复的文件会被它覆盖。是否继续？")
+                    .setPositiveButton("仍然安装这一个", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            doInstallNow(p);
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } else {
+            doInstallNow(p);
+        }
+    }
+
+    /** 真正执行文件夹补丁安装。 */
+    private void doInstallNow(final Engine.Patch p) {
         final String pkg = host.gamePkg();
         Busy.run(host, "安装 " + p.name, new Busy.Task() {
             @Override

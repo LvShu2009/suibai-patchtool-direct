@@ -46,7 +46,7 @@
 > 这把钥匙必须与游戏侧直装链保持一致。更换或丢失密钥会导致做出的直装包签名不匹配、共享 UID 失效。
 > 因此本仓库**故意内置私钥**，以便任何人都能重建出签名一致的包——请勿修改密钥或口令。
 
-包信息：`package=com.downm.fixing.direct`，`versionName=2.7`，`versionCode=15`。
+包信息：`package=com.downm.fixing.direct`，`versionName=2.8`，`versionCode=16`。
 
 ## 自己编译
 

@@ -308,7 +308,7 @@ public class DirectPane implements Pane {
         log.setText("");
         lastApk = null;
         host.log("开始直装：" + pkgs.get(id));
-        Api.startBuild(host.act(), pkgs.get(id), Api.resolveOutDir(host.act(), outDir()), false);
+        Api.startBuild(host.act(), pkgs.get(id), Api.resolveOutDir(host.act(), outDir()));
         poll();
     }
 
@@ -320,7 +320,7 @@ public class DirectPane implements Pane {
         log.setText("");
         lastApk = null;
         host.log("从文件制作直装：" + f.getName() + "（" + (f.length() / 1048576) + " MB）");
-        Api.startBuildFromFile(host.act(), f, Api.resolveOutDir(host.act(), outDir()), false);
+        Api.startBuildFromFile(host.act(), f, Api.resolveOutDir(host.act(), outDir()));
         poll();
     }
 
