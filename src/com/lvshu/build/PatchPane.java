@@ -162,15 +162,23 @@ public class PatchPane implements Pane {
             return;
         }
 
-        // ① 根目录 zip（酸败补丁助手的标准布局）——点击直接走成熟的 zip 安装流程。
+        // ① 根目录 zip（酸败补丁助手的标准布局）——点击安装，长按删除补丁包。
         for (final File zip : zips) {
-            LinearLayout row = ui.row("\u2726", zip.getName(), fmtSize(zip.length()),
+            LinearLayout row = ui.row("\u2726", zip.getName(),
+                    fmtSize(zip.length()) + " · 长按删除",
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
                             installZip(zip);
                         }
                     });
+            row.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    confirmDeleteZip(zip);
+                    return true;
+                }
+            });
             listBox.addView(card(row));
         }
 
@@ -237,6 +245,24 @@ public class PatchPane implements Pane {
                 }
             }
         });
+    }
+    /** 长按删除补丁包：只删 zip 源文件，不动已装进游戏的文件。 */
+    private void confirmDeleteZip(final File zip) {
+        new AlertDialog.Builder(host.act())
+                .setTitle("删除补丁包")
+                .setMessage("删除补丁文件「" + zip.getName() + "」（" + fmtSize(zip.length()) + "）？\n"
+                        + "只删除这个补丁包文件；已经装进游戏的文件不会被回滚，如需还原请到「安装历史 / 回滚」。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        boolean ok = zip.delete();
+                        host.log("删除补丁包 " + zip.getName() + (ok ? " 成功" : " 失败"));
+                        host.toast(ok ? "已删除「" + zip.getName() + "」" : "删除失败，请检查文件权限");
+                        refresh();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 检测 withName/files 与其它所有补丁是否共享文件名；返回给用户的提醒文本，空串表示无冲突。 */
@@ -643,9 +669,14 @@ public class PatchPane implements Pane {
 
     /** 安装历史：点一条用其备份还原。 */
     private void showHistory() {
+        // 打开就先自动清一遍：备份目录已被删、还原清单丢失的记录无法再还原，
+        // 留着只会让人误以为还能回滚（就是"备份没了历史还在"的情况）。
+        final int autoCleaned = host.engine().cleanInvalidHist();
         final java.util.List<Engine.Hist> list = host.engine().history();
         if (list.isEmpty()) {
-            host.toast("还没有安装历史");
+            host.toast(autoCleaned > 0
+                    ? "已清除 " + autoCleaned + " 条无效记录，当前没有可还原的历史"
+                    : "还没有安装历史");
             return;
         }
         String[] items = new String[list.size()];
@@ -654,7 +685,8 @@ public class PatchPane implements Pane {
             items[i] = h.time + "  " + h.tag + "  " + h.name;
         }
         new AlertDialog.Builder(host.act())
-                .setTitle("安装历史（点一条还原）")
+                .setTitle("安装历史（点一条还原）"
+                        + (autoCleaned > 0 ? " · 已自动清理 " + autoCleaned + " 条" : ""))
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
@@ -672,6 +704,13 @@ public class PatchPane implements Pane {
                                 return host.engine().restore(bak);
                             }
                         });
+                    }
+                })
+                .setPositiveButton("清除无效记录", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        final int n = host.engine().cleanInvalidHist();
+                        host.toast(n > 0 ? "已清除 " + n + " 条无效记录" : "没有无效记录");
                     }
                 })
                 .setNegativeButton("关闭", null)

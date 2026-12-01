@@ -677,6 +677,40 @@ public final class Engine {
                 }
             }
 
+            /*
+             * 预检：如果这次补丁里所有目标文件的当前内容已经和补丁内容一模一样，
+             * 说明是同一补丁重复安装——游戏里早就是补丁内容了。此时备份到的是
+             * 补丁自己（还原等于没还原），历史里也是一堆无意义的重复条目。
+             * 这种"零变化"的安装直接跳过备份和历史；只要有一个文件确实不同
+             * （别的补丁替换过），就照常完整备份。
+             */
+            boolean anyDifferent = false;
+            for (Item item : items) {
+                String target = requireGamePath(item.dst);
+                GameFileSystem fs = channels.get(GameStorage.gameRoot(target));
+                byte[] replacement = fileSystem(item.src.getAbsolutePath())
+                        .read(item.src.getAbsolutePath());
+                if (!fs.exists(target)) {
+                    anyDifferent = true;
+                    break;
+                }
+                if (fs.list(target) != null) {
+                    throw new IOException("目标是目录，不能覆盖：" + target);
+                }
+                byte[] original = fs.read(target);
+                if (!FsSupport.hash(original).equals(FsSupport.hash(replacement))) {
+                    anyDifferent = true;
+                    break;
+                }
+            }
+            if (!anyDifferent) {
+                if (cb != null) {
+                    cb.on(100, "内容已相同：跳过重复备份，历史不新增记录");
+                }
+                // 内容已一致，不覆盖、不建备份目录、不记历史；返回空串视为成功。
+                return "";
+            }
+
             File bak = new File(backupDir(),
                     (folder == null || folder.length() == 0
                             ? "" : folder + "/")
@@ -909,6 +943,41 @@ public final class Engine {
             writeText(file, keep.toString());
         } catch (IOException ignored) {
         }
+    }
+
+    public int cleanInvalidHist() {
+        File file = historyFile();
+        if (!file.isFile()) {
+            return 0;
+        }
+        StringBuilder keep = new StringBuilder();
+        int removed = 0;
+        for (String line : readText(file).split("[\r\n]+")) {
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            String[] fields = line.split("\t");
+            String backup = fields.length > 4 ? fields[4] : "";
+            boolean valid = false;
+            if (backup.length() > 0) {
+                File dir = new File(backup);
+                File mani = new File(dir, "manifest.txt");
+                // 备份目录还在且还原清单存在且有内容，才算有效
+                valid = dir.isDirectory() && mani.isFile() && mani.length() > 0;
+            }
+            if (valid) {
+                keep.append(line).append('\n');
+            } else {
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            try {
+                writeText(file, keep.toString());
+            } catch (IOException ignored) {
+            }
+        }
+        return removed;
     }
 
     /** 目标包在系统里的 uid；取不到返回 -1。 */
@@ -1254,11 +1323,15 @@ public final class Engine {
                 e++;
             }
             int len = e - i - 4;
-            if (len >= 32) {
-                return s.substring(i, i + 4 + 32).toLowerCase(Locale.ROOT);
-            }
-            if (len >= 20) {
-                return s.substring(i, e).toLowerCase(Locale.ROOT);
+            // 【关键修复】archive:/CAB-xxx 是依赖引用，不是本文件身份，跳过。
+            boolean isArchiveRef = i >= 9 && s.regionMatches(true, i - 9, "archive:/", 0, 9);
+            if (!isArchiveRef) {
+                if (len >= 32) {
+                    return s.substring(i, i + 4 + 32).toLowerCase(Locale.ROOT);
+                }
+                if (len >= 20) {
+                    return s.substring(i, e).toLowerCase(Locale.ROOT);
+                }
             }
             i = s.indexOf("CAB-", i + 4);
         }
@@ -1288,7 +1361,27 @@ public final class Engine {
             }
             byte[] head = new byte[n];
             System.arraycopy(buf, 0, head, 0, n);
-            return cabOfBytes(head);
+            String cab = cabOfBytes(head);
+            if (cab != null) {
+                return cab;
+            }
+            // 【关键修复】头部 8K 只有 archive:/ 依赖、没有裸 CAB 时（补丁包常见），
+            // 自身 CAB 可能在文件尾部。对补丁源文件读全文再找。
+            long size = f.length();
+            if (size > n) {
+                try {
+                    java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream((int) Math.min(size, 64L * 1024 * 1024));
+                    byte[] chunk = new byte[81920];
+                    int r2;
+                    while ((r2 = in.read(chunk)) > 0) {
+                        all.write(chunk, 0, r2);
+                    }
+                    return cabOfBytes(all.toByteArray());
+                } catch (Throwable ignored) {
+                    return cab;
+                }
+            }
+            return cab;
         } catch (Throwable ignored) {
             return null;
         } finally {
