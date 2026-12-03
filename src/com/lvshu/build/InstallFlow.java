@@ -3,6 +3,7 @@ package com.lvshu.build;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -11,6 +12,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.Locale;
 
 /** 统一的补丁安装入口：判断 zip / 单文件，带进度框。 */
 public final class InstallFlow {
@@ -123,13 +125,54 @@ public final class InstallFlow {
                     String msg = "安装失败：" + error;
                     host.log(msg);
                     DiagLog.installLog(msg);
-                    host.toast(error);
+                    showFailDialog(host, error);
                 }
                 if (done != null) {
                     done.onDone(ok, ok ? summary : error);
                 }
             }
         });
+    }
+
+    /** 当前正在显示的失败弹窗；批量安装时防止多个 dialog 堆叠。 */
+    private static AlertDialog sFailDialog;
+
+    /** 安装失败弹窗：把原因说清楚，避免用户以为「卡住 / 没反应」。 */
+    private static void showFailDialog(final Host host, final String error) {
+        try {
+            if (sFailDialog != null && sFailDialog.isShowing()) {
+                return; // 已有失败弹窗在显示（批量安装场景），原因已写入日志，不再弹新的
+            }
+            String low = error == null ? "" : error.toLowerCase(Locale.ROOT);
+            boolean locateFail = low.contains("没有定位到") || low.contains("索引为空")
+                    || low.contains("没有 assetbundle") || low.contains("补丁包内没有文件");
+            String title = locateFail ? "没有可安装的文件" : "安装失败";
+            String detail;
+            if (locateFail) {
+                detail = "补丁里的文件在当前游戏里找不到对应目标，已跳过，没有改动游戏文件。\n\n"
+                        + "可能是补丁版本/渠道不匹配，或资源索引旧了。\n\n原始信息：" + error;
+            } else {
+                detail = error + "\n\n详细信息请看安装日志。";
+            }
+            sFailDialog = new AlertDialog.Builder(host.act())
+                    .setTitle(title)
+                    .setMessage(detail)
+                    .setPositiveButton("知道了", null)
+                    .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                        @Override
+                        public void onDismiss(DialogInterface d) {
+                            sFailDialog = null;
+                        }
+                    })
+                    .create();
+            if (!host.act().isFinishing()) {
+                sFailDialog.show();
+            } else {
+                sFailDialog = null;
+            }
+        } catch (Throwable t) {
+            host.toast(error); // 弹窗本身异常时退回 Toast，保证至少有提示
+        }
     }
 
     /** 按扩展名 + 文件头判断是否 zip。 */
