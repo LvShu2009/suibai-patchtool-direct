@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.downm.fixing.direct"
     android:sharedUserId="lvshu.direct300"
-    android:versionCode="18"
-    android:versionName="2.10">
+    android:versionCode="19"
+    android:versionName="2.11">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
 
